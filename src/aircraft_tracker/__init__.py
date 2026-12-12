@@ -1,1 +1,1 @@
-"""Aircraft Tracker: country boxes, state vectors and durable JSON."""
+"""Сводка о самолётах в выбранной стране."""

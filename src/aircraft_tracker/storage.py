@@ -27,8 +27,8 @@ class AircraftStorage(ABC):
         """Save one aircraft without discarding unrelated records."""
 
     @abstractmethod
-    def add_aeroplanes(self, aeroplanes: list[Aeroplane]) -> None:
-        """Save a complete batch; connectors own their transaction semantics."""
+    def save_result(self, country: str, bounds: tuple, planes: list[Aeroplane]) -> None:
+        """Заменить прошлую выборку результатом нового запроса."""
 
     @abstractmethod
     def get_aeroplanes(self, **criteria) -> list[Aeroplane]:
@@ -43,46 +43,44 @@ class JSONSaver(AircraftStorage):
     def __init__(self, filename: str | Path = "data/aircraft.json") -> None:
         self.path = Path(filename)
 
-    def _read(self) -> list[Aeroplane]:
-        data = read_json(self.path, missing=[])
+    def _read(self) -> tuple[dict, list[Aeroplane]]:
+        data = read_json(self.path, missing={"aircraft": []})
         try:
-            if not isinstance(data, list):
-                raise ValueError("root must be a list")
-            records = [Aeroplane(**record) for record in data]
+            if not isinstance(data, dict) or not isinstance(data.get("aircraft"), list):
+                raise ValueError("Нет списка самолётов")
+            records = [Aeroplane(**record) for record in data.pop("aircraft")]
             identities = [_identity(record) for record in records]
             if len(set(identities)) != len(identities):
                 raise ValueError("duplicate aircraft identities; resolve explicitly before writing")
-            return records
+            return data, records
         except (ValueError, TypeError) as exc:
             raise StorageError(f"Invalid aircraft file {self.path}: {exc}") from exc
 
-    def _write(self, records: list[Aeroplane]) -> None:
-        write_json(self.path, [
-            {field: getattr(item, field) for field in _FIELDS} for item in records
-        ])
+    def _write(self, info: dict, records: list[Aeroplane]) -> None:
+        info["aircraft"] = [{field: getattr(p, field) for field in _FIELDS} for p in records]
+        write_json(self.path, info)
+
+    def save_result(self, country: str, bounds: tuple, planes: list[Aeroplane]) -> None:
+        unique = {_identity(p): p for p in planes}
+        self._write({"country": country, "boundingbox": bounds}, list(unique.values()))
 
     def add_aeroplane(self, aeroplane: Aeroplane) -> None:
-        self.add_aeroplanes([aeroplane])
-
-    def add_aeroplanes(self, aeroplanes: list[Aeroplane]) -> None:
-        incoming = {_identity(p): p for p in aeroplanes}
-        records = {_identity(p): p for p in self._read()}
-        if not incoming:
-            return
-        records.update(incoming)
-        self._write(list(records.values()))
+        info, planes = self._read()
+        records = {_identity(p): p for p in planes}
+        records[_identity(aeroplane)] = aeroplane
+        self._write(info, list(records.values()))
 
     def get_aeroplanes(self, *, origin_countries: list[str] | None = None,
                        min_altitude: float | None = None,
                        max_altitude: float | None = None) -> list[Aeroplane]:
-        return filter_aircraft(self._read(), countries=origin_countries,
+        return filter_aircraft(self._read()[1], countries=origin_countries,
                                minimum=min_altitude, maximum=max_altitude)
 
     def delete_aeroplane(self, aeroplane: Aeroplane) -> bool:
         key = _identity(aeroplane)
-        records = self._read()
+        info, records = self._read()
         kept = [p for p in records if _identity(p) != key]
         if len(kept) == len(records):
             return False
-        self._write(kept)
+        self._write(info, kept)
         return True

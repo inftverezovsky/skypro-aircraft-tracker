@@ -20,7 +20,7 @@ def test_save_can_be_read_by_a_new_storage_instance(tmp_path):
     assert len(restored) == 1
     assert restored[0].callsign == "DEMO1"
     assert restored[0].altitude == 10000
-    assert json.loads(path.read_text(encoding="utf-8"))[0]["icao24"] == "abc001"
+    assert json.loads(path.read_text(encoding="utf-8"))["aircraft"][0]["icao24"] == "abc001"
     with pytest.raises(TypeError):
         AircraftStorage()
 
@@ -41,7 +41,7 @@ def test_upsert_filter_delete_survive_reopening_without_losing_other_aircraft(tm
     assert restored.delete_aeroplane(plane()) is True
     assert restored.delete_aeroplane(plane()) is False
     assert [p.icao24 for p in JSONSaver(path).get_aeroplanes()] == ["abc002"]
-    assert len(json.loads(path.read_text(encoding="utf-8"))) == 1
+    assert len(json.loads(path.read_text(encoding="utf-8"))["aircraft"]) == 1
 
 
 def test_identity_without_icao_uses_callsign_and_country_not_unknown_collision(tmp_path):
@@ -81,22 +81,15 @@ def test_failed_atomic_replace_preserves_exact_preimage(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_batch_is_one_atomic_merge_and_preserves_prior_records(tmp_path, monkeypatch):
-    path = tmp_path / "saved.json"
+def test_save_result_replaces_old_country_and_keeps_metadata_on_edit(tmp_path):
+    path = tmp_path / "aircraft.json"
     saver = JSONSaver(path)
+    saver.save_result("Canada", (42, 83, -140, -52), [plane()])
+    second = plane("TWO", "abc002", country="Spain")
+    saver.save_result("Испания", (27, 44, -19, 5), [second])
+    assert [p.callsign for p in saver.get_aeroplanes()] == ["TWO"]
     saver.add_aeroplane(plane())
-    original = os.replace
-    calls = []
-
-    def observe(*args):
-        calls.append(args)
-        return original(*args)
-
-    monkeypatch.setattr(os, "replace", observe)
-    saver.add_aeroplanes([plane("TWO", "abc002"), plane("THREE", "abc003")])
-    assert len(calls) == 1
-    assert len(JSONSaver(path).get_aeroplanes()) == 3
-    before = path.read_bytes()
-    with pytest.raises(ValueError):
-        saver.add_aeroplanes([plane("FOUR", "abc004"), None])
-    assert path.read_bytes() == before
+    saver.delete_aeroplane(second)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["country"] == "Испания" and data["boundingbox"] == [27, 44, -19, 5]
+    assert [p["callsign"] for p in data["aircraft"]] == ["DEMO1"]

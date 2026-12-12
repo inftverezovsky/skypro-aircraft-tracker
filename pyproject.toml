@@ -1,8 +1,7 @@
 [project]
 name = "aircraft-tracker"
-version = "1.0.0"
-description = "Console aircraft state tracker with explicit data provenance"
-authors = [{name = "Aircraft Tracker contributors"}]
+version = "1.1.0"
+description = "Сводка о самолётах по стране, высоте и скорости"
 requires-python = ">=3.11,<4.0"
 dependencies = ["requests>=2.32,<3.0"]
 readme = "README.md"
@@ -16,14 +15,8 @@ packages = [{include = "aircraft_tracker", from = "src"}]
 [tool.poetry.group.dev.dependencies]
 pytest = "9.2.0"
 pytest-cov = "7.1.0"
-coverage = "7.17.3"
 flake8 = "7.5.0"
 isort = "5.13.2"
-# Pin the transitive libraries to the toolchain used for the recorded verification.
-certifi = "2026.10.23"
-charset-normalizer = "3.5.2"
-idna = "3.20"
-packaging = "26.3"
 
 [build-system]
 requires = ["poetry-core>=2.0,<3.0"]

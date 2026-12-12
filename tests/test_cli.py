@@ -1,94 +1,130 @@
 import json
+from pathlib import Path
+from unittest.mock import Mock, patch
 
-from test_api import GEO, STATE, Transport
+import pytest
+import requests
 
-from aircraft_tracker.api import AeroplanesAPI, NominatimClient, OpenSkyClient
-from aircraft_tracker.cli import main, user_interaction
-from aircraft_tracker.sources import SnapshotAPI
-from aircraft_tracker.storage import JSONSaver
+from aircraft_tracker.cli import main
+
+COUNTRY = [{"addresstype": "country", "name": "Испания",
+            "boundingbox": ["27", "44", "-19", "5"]}]
+STATES = {"states": [
+    ["abc001", "LOW  ", "Spain", 1, 1, 0, 40, 100, False, 50, 0, 0, None, 105],
+    ["abc002", "HIGH", "United States", 1, 1, 0, 40, 9000, False, 250, 0, 0, None, 9100],
+    ["abc003", None, "Spain", 1, 1, 0, 40, None, True, 0, 0, 0, None, None],
+]}
+FILE = Path("data/aircraft.json")
 
 
-def test_console_asks_country_top_country_filter_range_and_reads_saved_json(tmp_path):
-    high = STATE.copy()
-    high[0:3] = ["abc002", "HIGH", "United States"]
-    high[7] = 10000
-    unknown = STATE.copy()
-    unknown[0:3] = ["abc003", "UNKNOWN", "United States"]
-    unknown[7] = None
-    low = STATE.copy()
-    low[0:3] = ["abc004", "LOW", "United States"]
-    low[7] = 0
-    transport = Transport(GEO, {"time": 100, "states": [STATE, high, unknown, low]})
-    api = AeroplanesAPI(
-        NominatimClient("https://geo.example.test/search",
-                        session=transport, cache_path=tmp_path / "cache.json"),
-        OpenSkyClient(session=transport))
-    answers = iter(["Canada", "2", "United States", "-50 - 15000"])
-    prompts, messages = [], []
+def response(data):
+    reply = Mock(status_code=200)
+    reply.json.return_value = data
+    return reply
 
-    def reply(prompt):
+
+@patch("requests.get")
+def test_country_then_both_requests_then_json_before_menu(get, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["aircraft-tracker"])
+    get.side_effect = [response(COUNTRY), response(STATES)]
+    prompts = []
+
+    def answer(prompt):
         prompts.append(prompt)
-        return next(answers)
+        if len(prompts) == 1:
+            assert "стран" in prompt and not get.called
+            return " Испания "
+        assert get.call_count == 2
+        text = FILE.read_text(encoding="utf-8")
+        assert "Испания" in text and "\n  " in text
+        data = json.loads(text)
+        assert data["country"] == "Испания"
+        assert data["boundingbox"] == [27, 44, -19, 5]
+        assert len(data["aircraft"]) == 3
+        assert data["aircraft"][1]["altitude"] == 9000
+        return "0"
 
-    path = tmp_path / "aircraft.json"
-    result = user_interaction(api, JSONSaver(path), input_fn=reply, output=messages.append)
-    assert len(prompts) == 4
-    assert result == 0
-    assert len(JSONSaver(path).get_aeroplanes()) == 4
-    text = "\n".join(messages)
-    assert "HIGH" in text and "LOW" in text
-    assert "SYNTH1" not in text and "UNKNOWN |" not in text
-    assert text.index("HIGH") < text.index("LOW")
-    assert "неизвестной высотой: 1" in text
-    assert "м/с" in text and "барометрическая" in text
-    assert "100" in text  # Exact source timestamp, not an invented observation time.
-
-
-def test_cli_invalid_interactive_values_reprompt_before_fetch(tmp_path):
-    path = tmp_path / "snapshot.json"
-    path.write_text(json.dumps({"time": 100, "states": [STATE]}), encoding="utf-8")
-    answers = iter(["", "Canada", "bad", "0", "1", "Canada", "20 - 1", "0 - 10000"])
-    messages = []
-    result = user_interaction(SnapshotAPI(path), JSONSaver(tmp_path / "saved.json"),
-                              input_fn=lambda _: next(answers), output=messages.append)
-    assert result == 0
-    assert sum("Ошибка ввода" in text for text in messages) == 4
-    assert "SYNTH1" in "\n".join(messages)
+    monkeypatch.setattr("builtins.input", answer)
+    assert main() == 0
+    assert len(prompts) == 2
+    geo, sky = get.call_args_list
+    assert geo.args[0] == "https://nominatim.openstreetmap.org/search"
+    assert geo.kwargs["params"]["country"] == "Испания"
+    assert sky.args[0] == "https://opensky-network.org/api/states/all"
+    assert sky.kwargs["params"] == {"lamin": 27, "lamax": 44, "lomin": -19, "lomax": 5}
 
 
-def test_main_offline_entrypoint_and_explicit_delete(tmp_path, capsys):
-    source = tmp_path / "snapshot.json"
-    source.write_text(json.dumps({"time": 100, "states": [STATE]}), encoding="utf-8")
-    path = tmp_path / "saved.json"
-    args = ["--offline", str(source), "--store", str(path), "--country", "Canada",
-            "--top", "2", "--registrations", "Canada", "--altitude-range", "0 - 15000"]
-    assert main(args) == 0
-    assert len(JSONSaver(path).get_aeroplanes()) == 1
-    assert "ОФЛАЙН" in capsys.readouterr().out
-    before = path.read_bytes()
-    assert main(["--store", str(path), "--delete-icao", "abc001"]) == 2
-    assert path.read_bytes() == before
-    assert main(["--store", str(path), "--delete-icao", "abc001", "--confirm-delete"]) == 0
-    assert JSONSaver(path).get_aeroplanes() == []
-    assert "Удалено: 1" in capsys.readouterr().out
+@pytest.mark.parametrize("answers,expected,absent", [
+    (["1", "1"], "HIGH | United States", "LOW | Spain"),
+    (["2", "", "2", "spain"], "LOW | Spain", "HIGH | United States"),
+    (["2", "United States"], "HIGH | United States", "LOW | Spain"),
+    (["3", "100 - 200"], "LOW | Spain", "HIGH | United States"),
+    (["3", "101-150"], "Ничего не найдено", "LOW | Spain"),
+    (["9", "1", "0", "1", "abc", "1", "2"], "HIGH | United States", "Traceback"),
+    (["3", "200-100", "3", "100-100"], "LOW | Spain", "HIGH | United States"),
+])
+@patch("requests.get")
+def test_menu(get, answers, expected, absent, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    get.side_effect = [response(COUNTRY), response(STATES)]
+    with patch("builtins.input", side_effect=[" ", "Spain", *answers, "0"]):
+        assert main() == 0
+    output = capsys.readouterr().out
+    assert expected in output and absent not in output
+    assert get.call_count == 2
+    assert get.call_args_list[0].kwargs["params"]["country"] == "Spain"
+    assert len(json.loads(FILE.read_text(encoding="utf-8"))["aircraft"]) == 3
 
 
-def test_no_source_does_not_silently_enable_public_geocoding(tmp_path, capsys):
-    assert main(["--store", str(tmp_path / "saved.json")]) == 2
-    text = capsys.readouterr().err
-    assert "--offline" in text and "--live" in text
-    assert not (tmp_path / "saved.json").exists()
+@patch("requests.get")
+def test_empty_response_replaces_previous_selection(get, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    get.side_effect = [response(COUNTRY), response(STATES), response(COUNTRY),
+                       response({"states": None})]
+    with patch("builtins.input", side_effect=["Spain", "0", "Испания"]):
+        assert main() == 0
+        assert main() == 0
+    assert json.loads(FILE.read_text(encoding="utf-8"))["aircraft"] == []
 
 
-def test_public_endpoint_is_denied_even_with_live_opt_in(tmp_path, capsys):
-    assert main(["--live", "--nominatim-url", "https://nominatim.openstreetmap.org/search",
-                 "--store", str(tmp_path / "saved.json")]) == 2
-    assert "Public Nominatim" in capsys.readouterr().err
+@pytest.mark.parametrize("failure", [[], requests.Timeout(), [{"boundingbox": [1, 2]}]])
+@patch("requests.get")
+def test_country_error_preserves_previous_result(get, failure, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    FILE.parent.mkdir()
+    FILE.write_text("{}", encoding="utf-8")
+    get.side_effect = [failure if isinstance(failure, Exception) else response(failure)]
+    with patch("builtins.input", side_effect=["Spain"]):
+        assert main() == 1
+    assert "Ошибка" in capsys.readouterr().out
+    assert get.call_count == 1
+    assert FILE.read_text(encoding="utf-8") == "{}"
 
 
-def test_file_errors_and_invalid_flags_do_not_print_traceback(tmp_path, capsys):
-    assert main(["--offline", str(tmp_path / "missing.json"), "--country", "Canada", "--top", "1",
-                 "--registrations", "", "--altitude-range", "",
-                 "--store", str(tmp_path / "saved.json")]) == 2
-    assert "Ошибка" in capsys.readouterr().err
-    assert not (tmp_path / "saved.json").exists()
+@patch("requests.get")
+def test_duplicated_state_has_same_count_in_file_and_console(get, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    get.side_effect = [response(COUNTRY), response({"states": [STATES["states"][0]] * 2})]
+    with patch("builtins.input", side_effect=["Spain", "1", "3", "0"]):
+        assert main() == 0
+    assert len(json.loads(FILE.read_text(encoding="utf-8"))["aircraft"]) == 1
+    output = capsys.readouterr().out
+    assert "Самолётов: 1." in output
+    assert output.count("LOW | Spain") == 1
+
+
+@patch("requests.get")
+def test_no_menu_on_write_error(get, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    FILE.parent.touch()
+    get.side_effect = [response(COUNTRY), response(STATES)]
+    with patch("builtins.input", side_effect=["Spain"]):
+        assert main() == 1
+    assert "Не удалось записать" in capsys.readouterr().out
+
+
+def test_cancel_before_request(capsys):
+    with patch("builtins.input", side_effect=KeyboardInterrupt):
+        assert main() == 0
+    assert "завершена" in capsys.readouterr().out

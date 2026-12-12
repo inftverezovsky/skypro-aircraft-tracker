@@ -10,8 +10,7 @@ coverage.json
 coverage.xml
 .mypy_cache/
 .ruff_cache/
-htmlcov/.gitignore
-htmlcov/status.json
+htmlcov/
 data/
 dist/
 *.egg-info/

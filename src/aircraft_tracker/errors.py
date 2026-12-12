@@ -11,7 +11,3 @@ class StorageError(TrackerError):
 
 class APIError(TrackerError):
     """A service was unavailable or returned invalid data."""
-
-
-class ConfigurationError(TrackerError):
-    """Explicit endpoint selection or valid settings are required."""
